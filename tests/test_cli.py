@@ -247,13 +247,15 @@ def test_source_run_output_tells_agent_to_commit_ledger(capsys):
         items_skipped_duplicate=1,
         batch="/tmp/inbox",
         ledger_event="/vault/.pdocs/state/source-ledger/events/event.pdoc",
+        search_truncated=True,
     )
 
     _print_source_run(result)
 
-    output = capsys.readouterr().out
-    assert "encrypted ledger event:" in output
-    assert "records/ and .pdocs/state/source-ledger/" in output
+    output = capsys.readouterr()
+    assert "encrypted ledger event:" in output.out
+    assert "records/ and .pdocs/state/source-ledger/" in output.out
+    assert "and --limit 0" in output.err
 
 
 def test_paths_overlap_rejects_equal_parent_and_child(tmp_path):

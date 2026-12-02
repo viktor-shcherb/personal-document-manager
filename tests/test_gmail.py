@@ -119,6 +119,21 @@ def test_search_paginates_all_messages_without_raw_downloads():
     assert len(service.messages_api.list_calls) == 2
 
 
+@pytest.mark.parametrize(("limit", "has_more"), [(1, True), (2, False)])
+def test_search_reports_whether_limit_cut_off_results(limit, has_more):
+    gmail = GmailSource(
+        SimpleNamespace(gmail=SimpleNamespace(account="user@example.com")),
+        ExistingSecrets(),
+    )
+    service = Service()
+    gmail._service = lambda: service
+
+    candidates, truncated = gmail.search_with_status("has:attachment", limit)
+
+    assert len(candidates) == limit
+    assert truncated is has_more
+
+
 def test_search_rejects_negative_limit():
     gmail = GmailSource(
         SimpleNamespace(gmail=SimpleNamespace(account="user@example.com")),

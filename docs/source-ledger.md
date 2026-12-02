@@ -44,6 +44,12 @@ successful source window and subtract `overlap_window` to catch delayed or
 boundary items. Exact message IDs, relative-path/hash pairs, and content hashes
 prevent duplicate staging.
 
+Gmail runs inspect up to 100 messages by default. If Gmail has more matches, the
+run records the messages it processed and keeps the last completed checkpoint.
+Rerun with the same profile and window options and `--limit 0` to finish the
+search. To recover messages that an older version may have skipped, set
+`--since` to the start of the affected period and use `--limit 0`.
+
 Useful controls:
 
 ```bash

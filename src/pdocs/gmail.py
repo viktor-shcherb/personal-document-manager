@@ -121,11 +121,12 @@ class GmailSource:
                     for detail in details
                 )
                 if (
-                    status not in RETRYABLE_STATUS_CODES
-                    and not rate_limited
+                    status not in RETRYABLE_STATUS_CODES and not rate_limited
                 ) or attempt == attempts - 1:
                     raise
-                time.sleep(min(5 * 2**attempt, 60) if rate_limited else 1.5 * (attempt + 1))
+                time.sleep(
+                    min(5 * 2**attempt, 60) if rate_limited else 1.5 * (attempt + 1)
+                )
         raise AssertionError("unreachable")
 
     @staticmethod
@@ -140,6 +141,13 @@ class GmailSource:
         return any(cls._has_attachments(part) for part in payload.get("parts", ()))
 
     def search(self, query: str, limit: int = 50) -> list[SourceCandidate]:
+        candidates, _ = self.search_with_status(query, limit)
+        return candidates
+
+    def search_with_status(
+        self, query: str, limit: int
+    ) -> tuple[list[SourceCandidate], bool]:
+        """Return the candidates and whether Gmail has another results page."""
         if limit < 0:
             raise GmailError("Gmail search limit must be zero or greater")
         service = self._service()
@@ -193,7 +201,7 @@ class GmailSource:
                     has_attachments=self._has_attachments(message.get("payload", {})),
                 )
             )
-        return candidates
+        return candidates, bool(page_token)
 
     def _raw_response(self, message_id: str) -> tuple[dict, bytes]:
         request = (
