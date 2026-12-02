@@ -25,6 +25,7 @@ from .source_ledger import (
     SourceLedger,
     SourceLedgerError,
     SourceRunLock,
+    SourceState,
     isoformat,
     new_run_id,
     parse_duration,
@@ -45,6 +46,7 @@ class SourceRunResult:
     items_skipped_duplicate: int
     batch: Path | None
     ledger_event: Path
+    search_truncated: bool = False
 
 
 def gmail_profile(config: AppConfig, name: str) -> GmailSourceProfile:
@@ -134,7 +136,7 @@ def _known_pairs(state) -> set[tuple[str, str | None]]:
 def _gmail_query(
     *,
     profile: GmailSourceProfile,
-    state,
+    state: SourceState | None,
     now: datetime,
     full: bool,
     since: str | None,
@@ -149,7 +151,20 @@ def _gmail_query(
                 overlap or profile.overlap_window
             )
         else:
-            start = now - parse_duration(profile.initial_window)
+            runs = state.completed_runs if state else ()
+            retry_start = next(
+                (
+                    run["retry_window_start"]
+                    for run in runs
+                    if run.get("retry_window_start")
+                ),
+                None,
+            )
+            start = (
+                parse_time(retry_start)
+                if retry_start
+                else now - parse_duration(profile.initial_window)
+            )
 
     query = profile.query
     if start:
@@ -175,22 +190,9 @@ def run_gmail_source(
     identity = gmail_source_identity(config, profile)
     key = source_key("gmail", profile.name, identity)
     ledger = SourceLedger(config.paths.vault, cipher)
-    state = ledger.state(key)
     run_now = (now or utc_now()).astimezone(UTC).replace(microsecond=0)
-    query, window_start, window_end = _gmail_query(
-        profile=profile,
-        state=state,
-        now=run_now,
-        full=full,
-        since=since,
-        overlap=overlap,
-    )
     run_id = new_run_id("gmail", profile.name, run_now)
     started_at = isoformat(run_now)
-    known_ids = (
-        {item["source_item_id"] for item in state.seen_items} if state else set()
-    )
-    all_hashes = ledger.seen_content_hashes()
     event_items = []
     exported = 0
     duplicates = 0
@@ -198,7 +200,20 @@ def run_gmail_source(
 
     try:
         with SourceRunLock(config.paths.state, key, run_id):
-            candidates = gmail.search(query, limit)
+            state = ledger.state(key)
+            query, window_start, window_end = _gmail_query(
+                profile=profile,
+                state=state,
+                now=run_now,
+                full=full,
+                since=since,
+                overlap=overlap,
+            )
+            known_ids = {
+                item["source_item_id"] for item in (state.seen_items if state else ())
+            }
+            all_hashes = ledger.seen_content_hashes()
+            candidates, search_truncated = gmail.search_with_status(query, limit)
             for candidate in candidates:
                 if candidate.reference in known_ids:
                     duplicates += 1
@@ -255,7 +270,14 @@ def run_gmail_source(
                     "completed_at": completed_at,
                     "source_window_start": window_start,
                     "source_window_end": window_end,
-                    "last_completed_source_time": window_end,
+                    "last_completed_source_time": (
+                        None if search_truncated else window_end
+                    ),
+                    "retry_window_start": (
+                        window_start
+                        if search_truncated and not (full or since)
+                        else None
+                    ),
                     "query": query,
                     "items_seen": len(candidates),
                     "items_exported": exported,
@@ -280,6 +302,7 @@ def run_gmail_source(
         items_skipped_duplicate=duplicates,
         batch=batch,
         ledger_event=event,
+        search_truncated=search_truncated,
     )
 
 

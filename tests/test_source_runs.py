@@ -75,9 +75,11 @@ class FakeGmail:
         self.candidates = candidates
         self.queries = []
 
-    def search(self, query: str, limit: int):
+    def search_with_status(self, query: str, limit: int):
         self.queries.append(query)
-        return self.candidates[:limit]
+        if limit:
+            return self.candidates[:limit], len(self.candidates) > limit
+        return self.candidates, False
 
     def export(self, message_id: str) -> Path:
         destination = self.inbox / "email" / message_id
@@ -146,12 +148,59 @@ def test_gmail_runs_incrementally_with_overlap_and_deduplication(tmp_path: Path)
     }
 
 
+@pytest.mark.parametrize("has_checkpoint", [False, True])
+def test_gmail_limit_preserves_checkpoint_and_retry_window(
+    tmp_path: Path, has_checkpoint: bool
+):
+    config = _config(tmp_path)
+    cipher = CopyCipher()
+    gmail = FakeGmail(config.paths.inbox, [])
+    ledger = SourceLedger(config.paths.vault, cipher)
+    run_options = {
+        "config": config,
+        "cipher": cipher,
+        "gmail": gmail,
+        "profile_name": "documents",
+    }
+    if has_checkpoint:
+        run_gmail_source(**run_options, now=datetime(2026, 6, 10, 10, tzinfo=UTC))
+
+    gmail.candidates = [
+        _candidate("newest", "2026-06-17T09:00:00+00:00"),
+        _candidate("oldest", "2026-06-11T09:00:00+00:00"),
+    ]
+    partial = run_gmail_source(
+        **run_options, limit=1, now=datetime(2026, 6, 17, 10, tzinfo=UTC)
+    )
+    expected_start = "2026/06/09" if has_checkpoint else "2026/05/18"
+    assert f"after:{expected_start}" in gmail.queries[-1]
+    assert partial.search_truncated
+    assert partial.items_exported == 1
+    state = ledger.state(partial.source_key)
+    assert state is not None
+    assert state.last_completed_source_time == (
+        "2026-06-10T10:00:00+00:00" if has_checkpoint else None
+    )
+
+    complete = run_gmail_source(
+        **run_options, limit=0, now=datetime(2026, 7, 25, 10, tzinfo=UTC)
+    )
+    assert f"after:{expected_start}" in gmail.queries[-1]
+    assert not complete.search_truncated
+    assert complete.items_exported == 1
+    assert complete.items_skipped_duplicate == 1
+    assert (config.paths.inbox / "email" / "oldest" / "message.eml").is_file()
+    state = ledger.state(complete.source_key)
+    assert state is not None
+    assert state.last_completed_source_time == "2026-07-25T10:00:00+00:00"
+
+
 def test_failed_gmail_run_does_not_advance_shared_ledger(tmp_path: Path):
     config = _config(tmp_path)
     cipher = CopyCipher()
 
     class FailingGmail:
-        def search(self, query: str, limit: int):
+        def search_with_status(self, query: str, limit: int):
             raise RuntimeError("provider unavailable")
 
     with pytest.raises(RuntimeError, match="provider unavailable"):

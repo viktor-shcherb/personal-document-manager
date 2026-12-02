@@ -69,6 +69,12 @@ def _print_source_run(result) -> None:
     if result.batch:
         print(f"inbox batch: {result.batch}")
     print(f"encrypted ledger event: {result.ledger_event}")
+    if result.search_truncated:
+        print(
+            "warning: Gmail has more matches. Rerun with the same window options "
+            "and --limit 0 to finish the search and advance the checkpoint.",
+            file=sys.stderr,
+        )
     print("next: review the inbox batch, import selected records, then commit")
     print("      records/ and .pdocs/state/source-ledger/")
 
